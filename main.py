@@ -47,6 +47,7 @@ def reset_text(reset: float | None, now: float) -> str:
 def run_gui(args) -> int:
     from PyQt6.QtCore import QLockFile, QProcess, Qt, QThread, QTimer, pyqtSignal
     from PyQt6.QtGui import QAction
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
     from PyQt6.QtWidgets import (
         QApplication,
         QFrame,
@@ -76,6 +77,12 @@ def run_gui(args) -> int:
     lock = QLockFile(str(root / "app.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
+        client = QLocalSocket()
+        client.connectToServer(str(root / "window.sock"))
+        if client.waitForConnected(1000):
+            client.write(b"show\n")
+            client.waitForBytesWritten(1000)
+            client.disconnectFromServer()
         print("AI Usage Tray đã chạy.", file=sys.stderr)
         return 0
     if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -195,9 +202,28 @@ def run_gui(args) -> int:
     hide.clicked.connect(window_widget.hide)
 
     def reveal():
-        window_widget.show()
+        window_widget.showNormal()
         window_widget.raise_()
         window_widget.activateWindow()
+        handle = window_widget.windowHandle()
+        if handle is not None:
+            handle.requestActivate()
+
+    # Application launchers must also open the window of an existing instance.
+    server = QLocalServer(app)
+    socket_path = str(root / "window.sock")
+    QLocalServer.removeServer(socket_path)
+
+    def accept_launch():
+        while server.hasPendingConnections():
+            client = server.nextPendingConnection()
+            reveal()
+            client.disconnected.connect(client.deleteLater)
+            client.disconnectFromServer()
+
+    server.newConnection.connect(accept_launch)
+    if not server.listen(socket_path):
+        print("Không thể mở socket kích hoạt cửa sổ.", file=sys.stderr)
 
     def icon(provider, pct=None):
         return tray_icon(provider, settings, pct)
@@ -235,6 +261,7 @@ def run_gui(args) -> int:
                 in (
                     QSystemTrayIcon.ActivationReason.Trigger,
                     QSystemTrayIcon.ActivationReason.DoubleClick,
+                    QSystemTrayIcon.ActivationReason.MiddleClick,
                 )
                 else None
             )
@@ -429,6 +456,7 @@ def run_gui(args) -> int:
     for tray in trays.values():
         tray.hide()
         tray.setContextMenu(None)
+    server.close()
     lock.unlock()
     return code
 
