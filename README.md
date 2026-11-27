@@ -94,7 +94,7 @@ XDG autostart kế thừa môi trường desktop; log khi `install --start` nằ
 |---|---|---|---|
 | Claude | OAuth usage bằng đăng nhập Claude Code | `projects/**/*.jsonl` | 60 giây |
 | Codex | `account/rateLimits/read` từ app-server | `sessions/`, `archived_sessions/` | 5 giây |
-| Gemini | `agy -p /usage --output-format json` | Gemini CLI JSON/JSONL trong `tmp/*/chats/` | 60 giây |
+| Gemini | `agy -p /usage --output-format json` | Gemini CLI JSON/JSONL và transcript Antigravity | Khi có hoạt động mới (cách lần trước ít nhất 60 giây), sau mốc reset hoặc mỗi 15 phút khi rảnh |
 
 Cần đăng nhập các CLI tương ứng: `claude auth login`, `codex login`, và Antigravity
 CLI (`agy`). Codex/Antigravity cần nằm trong `PATH` hoặc `~/.local/bin`.
@@ -105,6 +105,10 @@ Worker quét log mỗi 5 giây, gọi ba nguồn quota song song, không chặn 
 app-server được giữ và handshake một lần; yêu cầu lạ từ server được từ chối.
 Timeout/crash sẽ thu hồi tiến trình và thử lại với backoff. Gemini có timeout
 15 giây. Dữ liệu lỗi giữ snapshot gần nhất kèm thông báo, không thay bằng 0%.
+
+Nếu máy hỗ trợ Bubblewrap (`bwrap`), tray chạy `agy /usage` với thư mục cấu hình
+plugin/MCP tạm. Cấu hình và đăng nhập của phiên `agy` thường vẫn dùng được.
+Tray gọi trực tiếp `agy /usage` khi thiếu Bubblewrap hoặc đường cô lập thất bại.
 
 Claude gia hạn trước khi hết hạn 5 phút hoặc một lần sau HTTP 401. Dùng khóa thư
 mục tương thích Claude Code, heartbeat 5 giây và xử lý lock cũ sau 60 giây. Kiểm
