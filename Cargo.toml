@@ -1,0 +1,33 @@
+[package]
+name = "ai-usage-tray"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Native Rust Linux tray monitor for Claude, Codex and Gemini usage"
+
+[features]
+default = ["gui"]
+gui = ["dep:gtk", "dep:ksni", "dep:cairo-rs", "dep:signal-hook"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
+walkdir = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+httpdate = "1"
+libc = "0.2"
+gtk = { package = "gtk4", version = "0.10", optional = true }
+ksni = { version = "0.3", features = ["blocking"], optional = true }
+cairo-rs = { version = "0.21", features = ["png"], optional = true }
+signal-hook = { version = "0.3", optional = true }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+lto = "thin"
