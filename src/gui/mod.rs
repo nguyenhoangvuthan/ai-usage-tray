@@ -338,12 +338,22 @@ impl Card {
             compact(t.input.saturating_add(t.output)),
             small(what)
         ));
-        self.tokens_detail.set_text(&format!(
-            "Input {}, output {}, cache {}",
-            compact(t.input),
-            compact(t.output),
-            compact(t.cache)
-        ));
+        let detail = if provider == "claude" {
+            format!(
+                "Input mới {}, cache đọc {}, output {}",
+                compact(t.input.saturating_sub(t.cache)),
+                compact(t.cache),
+                compact(t.output)
+            )
+        } else {
+            format!(
+                "Input {}, output {}, cache {}",
+                compact(t.input),
+                compact(t.output),
+                compact(t.cache)
+            )
+        };
+        self.tokens_detail.set_text(&detail);
         if let Some(l) = l {
             let age = (time - l.observed_at).max(0.) as u64;
             let stamp = local_time(l.observed_at)

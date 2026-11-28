@@ -1,5 +1,5 @@
 use ai_usage_tray::{
-    model::now,
+    model::{Limits, now},
     paths::{Paths, atomic_json, read_json},
     providers::{
         claude::{self, ClaudeClient, HttpFailure, RefreshLock, Transport},
@@ -152,6 +152,46 @@ fn claude_private_cache_poll_interval_and_server_retry_survive_restart() {
     assert_eq!(calls.usage.load(Ordering::SeqCst), 0);
     assert!(c.poll_at(280.).error.is_none());
     assert!(!p.state.join("claude-api-retry.json").exists());
+}
+#[test]
+fn claude_prefers_recent_status_line_and_keeps_the_api_retry_deadline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Paths::isolated(tmp.path());
+    credentials(&p, None);
+    let (transport, calls) = mock(
+        vec![quota(20.), Reply::Http(429, Some("300".into()))],
+        vec![],
+    );
+    let mut c = ClaudeClient::with_transport(&p, Box::new(transport));
+    let time = now();
+    let api = c.poll_at(time - 180.).snapshot.unwrap();
+    let mut local = Limits::claude_snapshot(&json!({
+        "observed_at": time,
+        "rate_limits": {"five_hour":{"used_percentage":21}, "seven_day":{"used_percentage":62}}
+    }))
+    .unwrap();
+
+    let fresh = c.poll_with_status_line(Some(&local));
+    assert_eq!(fresh.snapshot.as_ref(), Some(&local));
+    assert!(fresh.error.is_none());
+    assert_eq!(calls.usage.load(Ordering::SeqCst), 1);
+
+    local.observed_at = time - 100.;
+    let stale = c.poll_with_status_line(Some(&local));
+    assert_eq!(stale.snapshot.as_ref(), Some(&local));
+    assert!(stale.error.unwrap().contains("429"));
+    let deadline = c.next_poll;
+
+    local.observed_at = time;
+    let updated = c.poll_with_status_line(Some(&local));
+    assert_eq!(updated.snapshot.as_ref(), Some(&local));
+    assert!(updated.error.is_none());
+    assert_eq!(c.next_poll, deadline);
+    local.secondary = None;
+    let partial = c.poll_with_status_line(Some(&local));
+    assert_eq!(partial.snapshot.as_ref(), Some(&api));
+    assert!(partial.error.unwrap().contains("429"));
+    assert_eq!(calls.usage.load(Ordering::SeqCst), 2);
 }
 #[test]
 fn claude_refresh_expired_credentials_and_preserve_metadata() {

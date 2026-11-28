@@ -92,7 +92,7 @@ XDG autostart kế thừa môi trường desktop; log khi `install --start` nằ
 
 | Nhà cung cấp | Quota | Token hôm nay | Lịch lấy quota |
 |---|---|---|---|
-| Claude | OAuth usage bằng đăng nhập Claude Code | `projects/**/*.jsonl` | 60 giây |
+| Claude | statusLine của Claude Code và OAuth usage | `projects/**/*.jsonl` | Đọc statusLine mỗi lượt quét, gọi API sau 60 giây nếu cần |
 | Codex | `account/rateLimits/read` từ app-server | `sessions/`, `archived_sessions/` | 5 giây |
 | Gemini | `agy -p /usage --output-format json` | Gemini CLI JSON/JSONL và transcript Antigravity | 60 giây (và ngay sau mốc reset) |
 
@@ -120,9 +120,12 @@ Khi có proxy, dùng kết nối proxy và không chuyển sang kết nối tr�
 HTTP 429 tôn trọng `Retry-After` dạng số hoặc HTTP date và lưu lịch chờ qua restart.
 Quét tay không bỏ qua lịch chờ. Endpoint Claude kế thừa từ bản gốc và là giao thức
 nội bộ của Claude Code, có thể thay đổi theo nhà cung cấp.
+Khi statusLine có đủ hai hạn mức, mới hơn hoặc bằng cache API và dưới 60 giây tuổi,
+tray dùng ngay số liệu đó. Trong lúc API trả 429, tray vẫn nhận cập nhật từ statusLine.
 
-Token tính theo ngày/timezone trên máy. Input Claude gồm cache đọc/ghi; cache được
-hiển thị riêng nhưng không cộng lần nữa. Claude deduplicate theo message ID, Codex
+Token tính theo ngày/timezone trên máy. Bảng Claude tách input mới (gồm token ghi
+cache), token đọc từ cache và output. Tổng ngày là tổng của ba phần này. Trong JSON,
+`input` gồm cả cache đọc/ghi và `cache` là phần đọc từ cache. Claude deduplicate theo message ID, Codex
 lấy delta counter cộng dồn theo session, Gemini gộp theo response ID giữa JSON và
 JSONL. Input Gemini gồm tool; output gồm thoughts. Dòng JSONL chưa kết thúc bằng
 newline được đọc ở lượt sau. Xóa, thay inode hoặc truncate log khiến bộ đọc tính

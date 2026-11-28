@@ -19,6 +19,7 @@ use std::{
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 pub const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const POLL_INTERVAL: f64 = 60.;
 
 // Never retain an HTTP body, request or bearer in an error displayed to the user.
 #[derive(Debug)]
@@ -353,7 +354,9 @@ impl ClaudeClient {
         let snapshot = read_json(&cache)
             .ok()
             .and_then(|v| Limits::claude_snapshot(&v));
-        let mut next_poll = snapshot.as_ref().map_or(0., |l| l.observed_at + 60.);
+        let mut next_poll = snapshot
+            .as_ref()
+            .map_or(0., |l| l.observed_at + POLL_INTERVAL);
         let mut error = None;
         if let Some(deadline) = read_json(&retry).ok().and_then(|v| v["next_poll"].as_f64()) {
             next_poll = next_poll.max(deadline);
@@ -413,6 +416,34 @@ impl ClaudeClient {
     pub fn poll(&mut self) -> Poll {
         self.poll_impl(now(), true)
     }
+    pub fn poll_with_status_line(&mut self, status_line: Option<&Limits>) -> Poll {
+        let time = now();
+        let Some(local) = status_line
+            .filter(|l| l.observed_at <= time && (l.primary.is_some() || l.secondary.is_some()))
+        else {
+            return self.poll();
+        };
+        let newer_than = |api: &Limits| local.observed_at >= api.observed_at;
+        if local.primary.is_some()
+            && local.secondary.is_some()
+            && time - local.observed_at < POLL_INTERVAL
+            && self.state.snapshot.as_ref().is_none_or(newer_than)
+        {
+            return Poll {
+                snapshot: Some(local.clone()),
+                error: None,
+            };
+        }
+        let mut reply = self.poll();
+        if reply.snapshot.as_ref().is_none_or(|api| {
+            newer_than(api)
+                && (local.primary.is_some() || api.primary.is_none())
+                && (local.secondary.is_some() || api.secondary.is_none())
+        }) {
+            reply.snapshot = Some(local.clone());
+        }
+        reply
+    }
     pub fn poll_at(&mut self, time: f64) -> Poll {
         self.poll_impl(time, false)
     }
@@ -420,7 +451,6 @@ impl ClaudeClient {
         if time < self.next_poll {
             return self.state.clone();
         }
-        self.next_poll = time + 60.;
         match self
             .fetch(time)
             .and_then(|v| normalize(&v, if live { now() } else { time }))
@@ -429,7 +459,7 @@ impl ClaudeClient {
                 self.state.snapshot = Limits::claude_snapshot(&v);
                 self.state.error = None;
                 self.failures = 0;
-                self.next_poll = self.state.snapshot.as_ref().unwrap().observed_at + 60.;
+                self.next_poll = self.state.snapshot.as_ref().unwrap().observed_at + POLL_INTERVAL;
                 let _ = fs::remove_file(&self.retry);
                 if atomic_json(&self.cache, &v).is_err() {
                     self.state.error =

@@ -32,8 +32,9 @@ impl Collector {
     pub fn scan(&mut self) -> Scan {
         let mut result = self.logs.scan(now());
         if self.online {
+            let status_line = result.providers.get_mut("claude").unwrap().limits.take();
             let replies = std::thread::scope(|s| {
-                let c = s.spawn(|| self.claude.poll());
+                let c = s.spawn(|| self.claude.poll_with_status_line(status_line.as_ref()));
                 let x = s.spawn(|| self.codex.poll());
                 let g = s.spawn(|| self.gemini.poll());
                 [
