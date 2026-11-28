@@ -483,7 +483,7 @@ fn codex_client_caches_keeps_snapshot_and_honors_rpc_backoff() {
     assert_eq!(c.next_poll, 320.);
 }
 #[test]
-fn gemini_cli_success_is_cached_between_polls() {
+fn gemini_cli_success_is_cached_across_restarts_and_between_polls() {
     let tmp = tempfile::tempdir().unwrap();
     let p = Paths::isolated(tmp.path());
     let mut c = gemini::GeminiClient::new(&p);
@@ -491,7 +491,7 @@ fn gemini_cli_success_is_cached_between_polls() {
     command.args(["-c",r#"printf '%s' '{"command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.6}]}]}}}'"#]);
     c.command = command;
     let t = now();
-    let first = c.poll(t, None);
+    let first = c.poll_at(t);
     assert!(first.error.is_none());
     assert_eq!(
         first
@@ -504,17 +504,30 @@ fn gemini_cli_success_is_cached_between_polls() {
             .used_percent,
         40.
     );
+    assert_eq!(
+        fs::metadata(p.state.join("gemini-api-limits.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let mut reloaded = gemini::GeminiClient::new(&p);
+    assert_eq!(reloaded.state.snapshot, first.snapshot);
+    reloaded.command = Command::new("does-not-exist");
+    assert_eq!(reloaded.poll_at(t + 59.).snapshot, first.snapshot);
+    assert!(reloaded.poll_at(t + 59.).error.is_none());
     c.command = Command::new("does-not-exist");
-    assert_eq!(c.poll(t + 5., None).snapshot, first.snapshot);
+    assert_eq!(c.poll_at(t + 5.).snapshot, first.snapshot);
     assert!(first.snapshot.unwrap().observed_at <= now());
 }
 #[test]
-fn gemini_polls_only_on_activity_reset_idle_or_retry() {
+fn gemini_polls_every_minute_after_reset_and_retries_with_backoff() {
     let tmp = tempfile::tempdir().unwrap();
     let p = Paths::isolated(tmp.path());
     let mut c = gemini::GeminiClient::new(&p);
     let t = now().floor();
-    let reset = chrono::DateTime::from_timestamp((t + 200.) as i64, 0)
+    let reset = chrono::DateTime::from_timestamp((t + 90.) as i64, 0)
         .unwrap()
         .to_rfc3339();
     let counter = tmp.path().join("runs");
@@ -530,29 +543,31 @@ fn gemini_polls_only_on_activity_reset_idle_or_retry() {
             .map(|s| s.lines().count())
             .unwrap_or(0)
     };
-    c.poll(t, None);
+    c.poll_at(t);
     assert_eq!(runs(), 1, "lần đầu luôn poll");
-    c.poll(t + 5., None);
-    assert_eq!(runs(), 1, "không có hoạt động thì không poll lại");
-    c.poll(t + 30., Some(t + 20.));
-    assert_eq!(runs(), 1, "có hoạt động nhưng chưa đủ 60 giây");
-    c.poll(t + 61., Some(t + 20.));
-    assert_eq!(runs(), 2, "có hoạt động agy mới và đã đủ 60 giây");
-    c.poll(t + 130., Some(t + 20.));
-    assert_eq!(runs(), 2, "hoạt động cũ đã được tính ở lần poll trước");
-    c.poll(t + 201., None);
-    assert_eq!(runs(), 3, "vừa qua giờ reset");
-    c.poll(t + 201. + 899., None);
-    assert_eq!(runs(), 3);
-    c.poll(t + 201. + 900., None);
-    assert_eq!(runs(), 4, "15 phút không poll");
+    c.poll_at(t + 5.);
+    c.poll_at(t + 59.);
+    assert_eq!(runs(), 1, "chưa đủ 60 giây thì dùng snapshot hiện tại");
+    c.poll_at(t + 60.);
+    assert_eq!(runs(), 2, "tự refresh mỗi 60 giây ngay cả khi rảnh");
+    c.poll_at(t + 91.);
+    assert_eq!(runs(), 3, "vừa qua giờ reset thì poll ngay");
+    c.poll_at(t + 96.);
+    assert_eq!(runs(), 3, "không poll lặp nếu server chưa đổi mốc reset");
+
     c.command = Command::new("does-not-exist");
-    let base = t + 201. + 900.;
-    assert!(c.poll(base + 900., None).error.is_some());
-    c.command = Command::new("does-not-exist");
-    c.poll(base + 900. + 299., Some(base + 900. + 100.));
-    let failed = c.poll(base + 900. + 300., None);
-    assert!(failed.error.is_some(), "lỗi thì thử lại sau 5 phút");
+    let base = t + 151.;
+    let first_err = c.poll_at(base);
+    assert!(first_err.error.as_deref().unwrap().contains("10 giây"));
+    assert_eq!(c.next_poll, base + 10.);
+    c.poll_at(base + 9.);
+    let second_err = c.poll_at(base + 10.);
+    assert!(second_err.error.as_deref().unwrap().contains("20 giây"));
+    assert_eq!(c.next_poll, base + 30.);
+    let third_err = c.poll_at(base + 30.);
+    assert!(third_err.error.as_deref().unwrap().contains("30 giây"));
+    assert_eq!(c.next_poll, base + 60.);
+    assert!(third_err.snapshot.is_some());
 }
 
 #[test]

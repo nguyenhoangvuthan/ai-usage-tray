@@ -32,11 +32,10 @@ impl Collector {
     pub fn scan(&mut self) -> Scan {
         let mut result = self.logs.scan(now());
         if self.online {
-            let gemini_activity = result.providers["gemini"].last_event;
             let replies = std::thread::scope(|s| {
                 let c = s.spawn(|| self.claude.poll());
                 let x = s.spawn(|| self.codex.poll());
-                let g = s.spawn(|| self.gemini.poll(now(), gemini_activity));
+                let g = s.spawn(|| self.gemini.poll());
                 [
                     ("claude", c.join()),
                     ("codex", x.join()),

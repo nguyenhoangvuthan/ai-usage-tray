@@ -1,11 +1,12 @@
 use super::{Poll, process::Process};
 use crate::{
     model::{Limits, Window, now, timestamp},
-    paths::{Paths, executable},
+    paths::{Paths, atomic_json, executable, read_json},
 };
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
+    path::PathBuf,
     process::Command,
     time::{Duration, Instant},
 };
@@ -52,24 +53,26 @@ pub fn normalize(v: &Value, observed: f64) -> Result<Limits> {
     );
     Ok(l)
 }
-// Chỉ poll khi quota có thể đã đổi vì /usage vẫn phải khởi động agy.
-const ACTIVE_GAP: f64 = 60.;
-const IDLE_INTERVAL: f64 = 900.;
-const RETRY_INTERVAL: f64 = 300.;
+const POLL_INTERVAL: f64 = 60.;
 const POLL_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn fetch(command: &mut Command, deadline: Instant) -> Result<Limits> {
+fn fetch(command: &mut Command, deadline: Instant, observed: Option<f64>) -> Result<Limits> {
     let timeout = deadline.saturating_duration_since(Instant::now());
     ensure!(!timeout.is_zero(), "CLI timeout");
     let bytes = Process::spawn(command)?.output(timeout)?;
-    normalize(&serde_json::from_slice(&bytes)?, now())
+    normalize(
+        &serde_json::from_slice(&bytes)?,
+        observed.unwrap_or_else(now),
+    )
 }
 
 pub struct GeminiClient {
     pub command: Command,
     pub state: Poll,
     isolated_command: Option<Command>,
-    last_poll: Option<f64>,
+    cache: PathBuf,
+    pub next_poll: f64,
+    failures: u32,
 }
 impl GeminiClient {
     pub fn new(paths: &Paths) -> Self {
@@ -105,48 +108,64 @@ impl GeminiClient {
                 .args(command.get_args());
             isolated
         });
+        let cache = paths.state.join("gemini-api-limits.json");
+        let snapshot = read_json(&cache)
+            .ok()
+            .and_then(|v| serde_json::from_value::<Limits>(v).ok())
+            .filter(Limits::valid);
+        let next_poll = snapshot
+            .as_ref()
+            .map_or(0., |l| l.observed_at + POLL_INTERVAL);
         Self {
             command,
-            state: Poll::default(),
+            state: Poll {
+                snapshot,
+                error: None,
+            },
             isolated_command,
-            last_poll: None,
+            cache,
+            next_poll,
+            failures: 0,
         }
     }
-    /// `activity`: thời điểm gần nhất có bước model agy/Gemini trong log cục bộ.
-    fn due(&self, time: f64, activity: Option<f64>) -> bool {
-        let Some(last) = self.last_poll else {
+    fn due(&self, time: f64) -> bool {
+        if time >= self.next_poll {
+            return true;
+        }
+        if self.failures > 0 {
+            return false;
+        }
+        let Some(limits) = &self.state.snapshot else {
             return true;
         };
-        let since = time - last;
-        if self.state.error.is_some() {
-            return since >= RETRY_INTERVAL;
-        }
-        let reset_passed = self
-            .state
-            .snapshot
-            .iter()
-            .flat_map(|l| [&l.primary, &l.secondary])
+        [&limits.primary, &limits.secondary]
+            .into_iter()
             .flatten()
             .filter_map(|w| w.resets_at)
-            .any(|r| r > last && r <= time);
-        let used_since = activity.is_some_and(|a| a > last);
-        reset_passed || (used_since && since >= ACTIVE_GAP) || since >= IDLE_INTERVAL
+            .any(|r| r > limits.observed_at && r <= time)
     }
-    pub fn poll(&mut self, time: f64, activity: Option<f64>) -> Poll {
-        if !self.due(time, activity) {
+    pub fn poll(&mut self) -> Poll {
+        self.poll_impl(now(), None)
+    }
+    pub fn poll_at(&mut self, time: f64) -> Poll {
+        self.poll_impl(time, Some(time))
+    }
+    fn poll_impl(&mut self, time: f64, observed: Option<f64>) -> Poll {
+        if !self.due(time) {
             return self.state.clone();
         }
+        self.next_poll = time + POLL_INTERVAL;
         let deadline = Instant::now() + POLL_TIMEOUT;
         let isolated = self
             .isolated_command
             .as_mut()
-            .and_then(|command| fetch(command, deadline).ok());
+            .and_then(|command| fetch(command, deadline, observed).ok());
         let result = match isolated {
             Some(limits) => Ok(limits),
             None => {
-                let direct = fetch(&mut self.command, deadline);
+                let direct = fetch(&mut self.command, deadline, observed);
                 // Nếu chỉ đường trực tiếp hoạt động, dùng lại nó cho các lần poll sau.
-                if direct.is_ok() || Instant::now() >= deadline {
+                if direct.is_ok() {
                     self.isolated_command = None;
                 }
                 direct
@@ -154,17 +173,24 @@ impl GeminiClient {
         };
         match result {
             Ok(limits) => {
-                self.state.snapshot = Some(limits);
+                self.failures = 0;
+                self.next_poll = limits.observed_at + POLL_INTERVAL;
                 self.state.error = None;
+                if atomic_json(&self.cache, &limits).is_err() {
+                    self.state.error =
+                        Some("Gemini: đọc quota thành công nhưng không lưu được cache.".into());
+                }
+                self.state.snapshot = Some(limits);
             }
             Err(_) => {
-                self.state.error = Some(
-                    "Chưa đọc được quota Gemini. Kiểm tra Antigravity CLI (agy) và /usage bằng tài khoản Pro."
-                        .into(),
-                );
+                self.failures = self.failures.saturating_add(1);
+                let delay = (5 * 2u32.pow(self.failures.min(3))).min(30) as f64;
+                self.state.error = Some(format!(
+                    "Gemini: chưa đọc được quota; kiểm tra Antigravity CLI (agy) và /usage bằng tài khoản Pro; thử lại sau {delay} giây."
+                ));
+                self.next_poll = time + delay;
             }
         }
-        self.last_poll = Some(time);
         self.state.clone()
     }
 }
@@ -174,7 +200,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tries_isolated_agy_first_and_reuses_working_fallback() {
+    fn tries_isolated_agy_first_keeps_it_on_outage_and_reuses_working_fallback() {
         let home = tempfile::tempdir().unwrap();
         let mut client = GeminiClient::new(&Paths::isolated(home.path()));
         let mut usage = Command::new("printf");
@@ -184,13 +210,23 @@ mod tests {
         ]);
         client.command = Command::new("false");
         client.isolated_command = Some(usage);
-        let first = client.poll(0., None);
+        let first = client.poll_at(100.);
         assert!(first.error.is_none());
         assert!(client.isolated_command.is_some());
 
-        client.command = client.isolated_command.take().unwrap();
         client.isolated_command = Some(Command::new("false"));
-        let fallback = client.poll(IDLE_INTERVAL, None);
+        let outage = client.poll_at(100. + POLL_INTERVAL);
+        assert!(outage.error.is_some());
+        assert!(client.isolated_command.is_some());
+
+        let mut direct_usage = Command::new("printf");
+        direct_usage.args([
+            "%s",
+            r#"{"command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.6}]}]}}}"#,
+        ]);
+        client.command = direct_usage;
+        let retry = client.next_poll;
+        let fallback = client.poll_at(retry);
         assert!(fallback.error.is_none());
         assert_eq!(
             fallback.snapshot.unwrap().primary.unwrap().used_percent,

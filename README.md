@@ -94,7 +94,7 @@ XDG autostart kế thừa môi trường desktop; log khi `install --start` nằ
 |---|---|---|---|
 | Claude | OAuth usage bằng đăng nhập Claude Code | `projects/**/*.jsonl` | 60 giây |
 | Codex | `account/rateLimits/read` từ app-server | `sessions/`, `archived_sessions/` | 5 giây |
-| Gemini | `agy -p /usage --output-format json` | Gemini CLI JSON/JSONL và transcript Antigravity | Khi có hoạt động mới (cách lần trước ít nhất 60 giây), sau mốc reset hoặc mỗi 15 phút khi rảnh |
+| Gemini | `agy -p /usage --output-format json` | Gemini CLI JSON/JSONL và transcript Antigravity | 60 giây (và ngay sau mốc reset) |
 
 Cần đăng nhập các CLI tương ứng: `claude auth login`, `codex login`, và Antigravity
 CLI (`agy`). Codex/Antigravity cần nằm trong `PATH` hoặc `~/.local/bin`.
@@ -177,8 +177,8 @@ Giữ nguyên các đường dẫn mặc định, khóa JSON và biến môi tr�
 | `XDG_DATA_HOME` | `~/.local/share`; desktop entry ở `applications/` |
 
 Cache Claude (`claude-api-limits.json`, `claude-api-retry.json`), Codex
-(`codex-api-limits.json`), statusLine (`claude-limits.json`) và alarm
-(`reset-alarms.json`) tương thích dữ liệu cũ. Gemini giữ snapshot trong phiên.
+(`codex-api-limits.json`), Gemini (`gemini-api-limits.json`), statusLine
+(`claude-limits.json`) và alarm (`reset-alarms.json`) tương thích dữ liệu cũ.
 Các file JSON được ghi nguyên tử, quyền `0600`; không chứa prompt/bearer ngoại trừ
 file credential chính thức của Claude Code khi gia hạn.
 
