@@ -110,10 +110,30 @@ fn name(provider: &str) -> &'static str {
         _ => "Gemini (Google AI Pro)",
     }
 }
-fn label(value: &str, class: &str) -> gtk::Label {
+const WINDOW_WIDTH: i32 = 1060;
+const COMPACT_HEIGHT: i32 = 484;
+const ERROR_HEIGHT: i32 = 580;
+
+fn line_label(value: &str, class: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(value));
+    l.set_xalign(0.);
+    l.set_wrap(false);
+    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    // Cửa sổ khóa cỡ lấy chiều rộng tự nhiên: không cho câu dài nới rộng nó.
+    l.set_max_width_chars(1);
+    if !class.is_empty() {
+        l.add_css_class(class);
+    }
+    l
+}
+fn wrap_label(value: &str, class: &str, lines: i32) -> gtk::Label {
     let l = gtk::Label::new(Some(value));
     l.set_xalign(0.);
     l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l.set_lines(lines);
+    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    l.set_max_width_chars(1);
     if !class.is_empty() {
         l.add_css_class(class);
     }
@@ -212,23 +232,22 @@ impl Card {
         col.add_css_class("col");
         col.add_css_class(provider);
         col.set_hexpand(true);
-        col.append(&label(name(provider), "provider"));
-        let tokens = label("—", "tokens");
+        col.append(&line_label(name(provider), "provider"));
+        let tokens = line_label("—", "tokens");
         tokens.set_use_markup(true);
-        let tokens_detail = label("Đang đọc log…", "muted");
+        let tokens_detail = line_label("Đang đọc log…", "muted");
         col.append(&tokens);
         col.append(&tokens_detail);
         let row = |title: &str| {
             // Đọc từ trên xuống: cửa sổ → đã dùng bao nhiêu → thanh → khi nào reset.
-            let heading = label(title, "muted");
-            let percent = label("—", "percent");
-            percent.set_wrap(false);
+            let heading = line_label(title, "muted");
+            let percent = line_label("—", "percent");
             percent.set_use_markup(true);
             let bar = gtk::ProgressBar::new();
-            let countdown = label("Đang chờ quota", "countdown");
-            countdown.set_wrap(false);
+            let countdown = line_label("Đang chờ quota", "countdown");
             countdown.set_hexpand(true);
-            let at = label("", "muted");
+            let at = gtk::Label::new(Some(""));
+            at.add_css_class("muted");
             at.set_wrap(false);
             at.set_xalign(1.);
             at.set_valign(gtk::Align::Center);
@@ -252,10 +271,10 @@ impl Card {
         };
         let primary = row("5 giờ");
         let secondary = row("7 ngày");
-        let age = label("Đang lấy quota…", "muted");
+        let age = line_label("Đang lấy quota…", "muted");
         age.add_css_class("age");
         col.append(&age);
-        let error = label("", "error");
+        let error = wrap_label("", "error", 3);
         error.set_visible(false);
         col.append(&error);
         (
@@ -374,6 +393,7 @@ impl Card {
             toggle_class(&self.age, "stale", false);
         }
         self.error.set_text(d.quota_error.as_deref().unwrap_or(""));
+        self.error.set_tooltip_text(d.quota_error.as_deref());
         self.error.set_visible(d.quota_error.is_some());
         if let Some(error) = &d.quota_error {
             tooltip.push(error.clone());
@@ -405,7 +425,6 @@ fn css(provider: &gtk::CssProvider, config: &Config) {
         progressbar progress {{ margin: 0; min-width: 0; min-height: 6px; border: none; border-radius: 3px; }}
         .footer {{ margin-top: 12px; }}
         .footer button {{ padding: 6px 14px; }}
-        scrollbar slider {{ margin: 0; min-width: 6px; min-height: 6px; }}
         "
     );
     for p in PROVIDERS {
@@ -424,6 +443,7 @@ struct Ui {
     config: Config,
     paths: Paths,
     window: gtk::ApplicationWindow,
+    root: gtk::Box,
     app: gtk::Application,
     cards: BTreeMap<String, Card>,
     trays: Vec<ksni::blocking::Handle<tray::Tray>>,
@@ -434,9 +454,23 @@ struct Ui {
     config_error: Option<String>,
     tray_error: Option<String>,
     alarm_error: Option<String>,
+    expanded: Option<bool>,
     preferences: Option<glib::WeakRef<gtk::Window>>,
 }
 impl Ui {
+    fn sync_window_size(&mut self, expanded: bool) {
+        if self.expanded == Some(expanded) {
+            return;
+        }
+        self.expanded = Some(expanded);
+        let height = if expanded {
+            ERROR_HEIGHT
+        } else {
+            COMPACT_HEIGHT
+        };
+        self.root.set_size_request(WINDOW_WIDTH, height);
+        self.window.set_default_size(-1, -1);
+    }
     fn render(&mut self, tray_update: bool) {
         let Some(scan) = self.scan.as_ref() else {
             return;
@@ -474,14 +508,19 @@ impl Ui {
         errors.extend(self.config_error.iter().cloned());
         errors.extend(self.tray_error.iter().cloned());
         errors.extend(self.alarm_error.iter().cloned());
-        self.status.set_text(&format!(
+        let has_card_error = scan.providers.values().any(|d| d.quota_error.is_some());
+        let status_text = format!(
             "Cập nhật lúc {stamp}{}",
             if errors.is_empty() {
                 String::new()
             } else {
                 format!("\n{}", errors.join("; "))
             }
-        ));
+        );
+        self.status.set_text(&status_text);
+        self.status
+            .set_tooltip_text((!errors.is_empty()).then_some(status_text.as_str()));
+        self.sync_window_size(has_card_error || !errors.is_empty());
     }
     fn check_alarms(&mut self) {
         if let Some(scan) = &self.scan {
@@ -673,7 +712,7 @@ pub fn run(
     let window = gtk::ApplicationWindow::builder()
         .application(&app)
         .title("AI Usage Tray")
-        .default_width(1060)
+        .resizable(false)
         .build();
     window.connect_close_request(|w| {
         w.set_visible(false);
@@ -685,6 +724,7 @@ pub fn run(
     let panel = gtk::Box::new(Orientation::Horizontal, 0);
     panel.add_css_class("panel");
     panel.set_homogeneous(true);
+    panel.set_vexpand(true);
     panel.set_overflow(gtk::Overflow::Hidden);
     let mut cards = BTreeMap::new();
     for (i, provider) in PROVIDERS.into_iter().enumerate() {
@@ -698,7 +738,8 @@ pub fn run(
     root.append(&panel);
     let footer = gtk::Box::new(Orientation::Horizontal, 8);
     footer.add_css_class("footer");
-    let status = label("Đang đọc log và quota…", "muted");
+    footer.set_valign(gtk::Align::End);
+    let status = wrap_label("Đang đọc log và quota…", "muted", 4);
     status.set_hexpand(true);
     status.set_valign(gtk::Align::Center);
     footer.append(&status);
@@ -709,6 +750,7 @@ pub fn run(
         ("Ẩn", Action::Show),
     ] {
         let button = gtk::Button::with_label(text);
+        button.set_valign(gtk::Align::Center);
         if text == "Ẩn" {
             let window = window.clone();
             button.connect_clicked(move |_| window.set_visible(false));
@@ -724,13 +766,7 @@ pub fn run(
         footer.append(&button);
     }
     root.append(&footer);
-    let scrolled = gtk::ScrolledWindow::builder()
-        .child(&root)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .propagate_natural_height(true)
-        .build();
-    window.set_child(Some(&scrolled));
+    window.set_child(Some(&root));
     let provider = gtk::CssProvider::new();
     css(&provider, &config);
     gtk::style_context_add_provider_for_display(
@@ -761,6 +797,7 @@ pub fn run(
         config,
         paths: paths.clone(),
         window: window.clone(),
+        root,
         app: app.clone(),
         cards,
         trays,
@@ -771,8 +808,14 @@ pub fn run(
         config_error,
         tray_error,
         alarm_error: None,
+        expanded: None,
         preferences: None,
     }));
+    {
+        let mut u = ui.borrow_mut();
+        let expanded = u.config_error.is_some() || u.tray_error.is_some();
+        u.sync_window_size(expanded);
+    }
     if show || screenshot_path.is_some() || ui.borrow().tray_error.is_some() {
         window.present();
     }
@@ -845,10 +888,15 @@ pub fn run(
                     Ok(scan) => {
                         let mut ui = ui.borrow_mut();
                         ui.scan = Some(scan);
-                        ui.render(true);
                         ui.check_alarms();
+                        ui.render(true);
                     }
-                    Err(e) => ui.borrow().status.set_text(&e),
+                    Err(e) => {
+                        let mut ui = ui.borrow_mut();
+                        ui.status.set_text(&e);
+                        ui.status.set_tooltip_text(Some(&e));
+                        ui.sync_window_size(true);
+                    }
                 }
             }
             if last_tick.elapsed() >= Duration::from_secs(1) {

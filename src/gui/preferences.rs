@@ -71,7 +71,7 @@ pub fn open(
         .title("Cấu hình · AI Usage Tray")
         .transient_for(parent)
         .modal(true)
-        .default_width(560)
+        .resizable(false)
         .build();
     let content = gtk::Box::new(Orientation::Vertical, 12);
     for side in [
@@ -87,6 +87,8 @@ pub fn open(
             _ => content.set_margin_end(24),
         }
     }
+    // 560 trừ lề 24 mỗi bên.
+    content.set_size_request(512, -1);
     let c = Controls {
         percent: gtk::CheckButton::with_label("Hiện % trên biểu tượng khay hệ thống"),
         label: gtk::CheckButton::with_label("Hiện CL / CX / GM phía trên %"),
@@ -181,10 +183,18 @@ pub fn open(
     content.append(&previews);
     let error = gtk::Label::new(None);
     error.set_wrap(true);
+    error.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    error.set_lines(1);
+    error.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    error.set_max_width_chars(1);
     error.add_css_class("error");
     content.append(&error);
     let filename = gtk::Label::new(Some(&path.to_string_lossy()));
     filename.set_wrap(true);
+    filename.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    filename.set_lines(2);
+    filename.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    filename.set_max_width_chars(1);
     filename.add_css_class("muted");
     content.append(&filename);
     let update: Rc<dyn Fn()> = Rc::new({
@@ -269,13 +279,7 @@ pub fn open(
     window.connect_destroy(move |_| {
         let _ = &update;
     });
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .max_content_height(850)
-        .propagate_natural_height(true)
-        .child(&content)
-        .build();
-    window.set_child(Some(&scroll));
+    window.set_child(Some(&content));
     window.present();
     window
 }
